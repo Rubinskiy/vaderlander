@@ -76,22 +76,44 @@ int main()
     {
         data = json::parse(f);
     }
-    catch (const json::parse_error &e)
+    catch (const json::exception &e)
     {
         cerr << "settings.json is geen geldige JSON: " << e.what() << endl;
         return 1;
     }
 
-    json alarm = data.value("alarm", json::object());
+    if (!data.is_object() || !data.contains("alarm") || !data["alarm"].is_object())
+    {
+        cerr << "settings.json mist een \"alarm\" object." << endl;
+        return 1;
+    }
+
+    const json &alarm = data["alarm"];
+    if (alarm.contains("enabled") && !alarm["enabled"].is_boolean())
+    {
+        cerr << "\"enabled\" moet true of false zijn." << endl;
+        return 1;
+    }
     if (!alarm.value("enabled", true))
     {
         cout << "Wekker staat uit (\"enabled\": false)." << endl;
         return 0;
     }
 
-    int hour = alarm.value("hour", -1);
-    int minute = alarm.value("minute", -1);
-    int second = alarm.value("second", -1);
+    auto readInt = [&alarm](const char *name, int &out) -> bool
+    {
+        if (!alarm.contains(name) || !alarm[name].is_number_integer())
+        {
+            cerr << "\"alarm\"." << name << " ontbreekt of is geen geheel getal." << endl;
+            return false;
+        }
+        out = alarm[name].get<int>();
+        return true;
+    };
+
+    int hour, minute, second;
+    if (!readInt("hour", hour) || !readInt("minute", minute) || !readInt("second", second))
+        return 1;
 
     if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
     {
