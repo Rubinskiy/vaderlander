@@ -1,67 +1,137 @@
 #include <iostream>
 #include <chrono>
+#include <ctime>
+#include <cstring>
+#include <string>
 #include <thread>
 #include <windows.h>
 #include <fstream>
 #include "json.hpp"
+
+#pragma comment(lib, "winmm.lib")
+
 using json = nlohmann::json;
 using namespace std;
 
+static string exeDir()
+{
+    char path[MAX_PATH];
+    GetModuleFileNameA(nullptr, path, MAX_PATH);
+    string dir(path);
+    size_t pos = dir.find_last_of("\\/");
+    return pos == string::npos ? "." : dir.substr(0, pos);
+}
+
+static bool mci(const string &cmd, char *out = nullptr, DWORD outLen = 0)
+{
+    MCIERROR err = mciSendStringA(cmd.c_str(), out, outLen, nullptr);
+    if (err != 0)
+    {
+        char msg[256] = {0};
+        mciGetErrorStringA(err, msg, sizeof(msg));
+        cerr << "MCI-fout (" << err << "): " << msg << endl;
+        return false;
+    }
+    return true;
+}
+
+static void playWilhelmus(const string &mp3Path)
+{
+    if (!mci("open \"" + mp3Path + "\" type MPEGVideo alias mp3"))
+        return;
+    if (!mci("play mp3"))
+    {
+        mci("close mp3");
+        return;
+    }
+
+    char status[128] = {0};
+    do
+    {
+        this_thread::sleep_for(chrono::milliseconds(100));
+        if (!mci("status mp3 mode", status, sizeof(status)))
+            break;
+    } while (strcmp(status, "playing") == 0);
+
+    mci("close mp3");
+}
+
 int main()
 {
-    // Close the console window
-    FreeConsole();
+    const string dir = exeDir();
+    const string settingsPath = dir + "\\settings.json";
+    const string mp3Path = dir + "\\wilhelmus.mp3";
 
-    // Read the JSON file
-    ifstream f("settings.json");
-    json data = json::parse(f);
+    ifstream f(settingsPath);
     if (!f.is_open())
     {
-        cout << "Bestand niet gevonden." << endl;
-        return 0;
-    }
-    else
-    {
-        cout << "Instellingen lezen.." << endl;
+        cerr << "settings.json niet gevonden (" << settingsPath << ")" << endl;
+        return 1;
     }
 
-    int hour = data["alarm"]["hour"];
-    int minute = data["alarm"]["minute"];
-    int second = data["alarm"]["second"];
+    cout << "Instellingen lezen.." << endl;
+
+    json data;
+    try
+    {
+        data = json::parse(f);
+    }
+    catch (const json::parse_error &e)
+    {
+        cerr << "settings.json is geen geldige JSON: " << e.what() << endl;
+        return 1;
+    }
+
+    json alarm = data.value("alarm", json::object());
+    if (!alarm.value("enabled", true))
+    {
+        cout << "Wekker staat uit (\"enabled\": false)." << endl;
+        return 0;
+    }
+
+    int hour = alarm.value("hour", -1);
+    int minute = alarm.value("minute", -1);
+    int second = alarm.value("second", -1);
+
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
+    {
+        cerr << "Ongeldige wektijd in settings.json: " << hour << ":" << minute << ":" << second << endl;
+        return 1;
+    }
+
+    if (GetFileAttributesA(mp3Path.c_str()) == INVALID_FILE_ATTRIBUTES)
+        cerr << "Let op: wilhelmus.mp3 niet gevonden naast de exe (" << mp3Path << ")" << endl;
 
     cout << "Wekker ingesteld op: " << hour << ":" << minute << ":" << second << endl;
 
     while (true)
     {
-        auto currentTime = chrono::system_clock::to_time_t(chrono::system_clock::now());
-        struct tm *localTime = localtime(&currentTime);
-
-        if (localTime->tm_hour == hour && localTime->tm_min == minute && localTime->tm_sec == second)
+        // Next occurrence of the alarm, strictly in the future
+        time_t nowT = chrono::system_clock::to_time_t(chrono::system_clock::now());
+        tm target{};
+        localtime_s(&target, &nowT);
+        target.tm_hour = hour;
+        target.tm_min = minute;
+        target.tm_sec = second;
+        target.tm_isdst = -1;
+        time_t targetT = mktime(&target);
+        if (targetT <= nowT)
         {
-            cout << "Alarm actief." << endl;
-            const char *mp3FilePath = "wilhelmus.mp3";
-            std::string openCommand = "open \"" + std::string(mp3FilePath) + "\" type MPEGVideo alias mp3";
-            mciSendStringA(openCommand.c_str(), nullptr, 0, nullptr);
-
-            std::string playCommand = "play mp3";
-            mciSendStringA(playCommand.c_str(), nullptr, 0, nullptr);
-
-            std::string statusCommand = "status mp3 mode";
-            char status[128];
-            do
-            {
-                mciSendStringA(statusCommand.c_str(), status, 128, nullptr);
-                this_thread::sleep_for(chrono::milliseconds(100));
-            } while (strcmp(status, "playing") == 0);
-
-            std::string closeCommand = "close mp3";
-            mciSendStringA(closeCommand.c_str(), nullptr, 0, nullptr);
+            target.tm_mday += 1;
+            target.tm_isdst = -1;
+            targetT = mktime(&target);
         }
-        else
-        {
-            printf("%d:%d:%d\n", localTime->tm_hour, localTime->tm_min, localTime->tm_sec);
-        }
-        this_thread::sleep_for(chrono::seconds(1));
+
+        tm shown{};
+        localtime_s(&shown, &targetT);
+        cout << "Volgende alarm: " << shown.tm_mday << "-" << (shown.tm_mon + 1)
+             << " " << shown.tm_hour << ":" << shown.tm_min << ":" << shown.tm_sec << endl;
+
+        while (chrono::system_clock::to_time_t(chrono::system_clock::now()) < targetT)
+            this_thread::sleep_for(chrono::milliseconds(250));
+
+        cout << "Alarm actief." << endl;
+        playWilhelmus(mp3Path);
     }
 
     return 0;
