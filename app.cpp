@@ -4,9 +4,6 @@
 #include <cstring>
 #include <string>
 #include <thread>
-#include <windows.h>
-#include <fstream>
-#include "json.hpp"
 
 #pragma comment(lib, "winmm.lib")
 
